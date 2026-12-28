@@ -6,7 +6,6 @@ package aggregate
 import (
 	"context"
 	"sort"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -468,12 +467,8 @@ func TestCumulativeHistogramImmutableCounts(t *testing.T) {
 	hPt, ok := h.values.Load(alice.Equivalent())
 	require.True(t, ok)
 	hcHistPt := hPt.(*hotColdHistogramPoint[int64])
-	readIdx := hcHistPt.hcwg.swapHotAndWait()
-	var bucketCounts []uint64
-	hcHistPt.hotColdPoint[readIdx].loadCountsInto(&bucketCounts)
+	bucketCounts := snapshotInternalCounts(hcHistPt, noMinMax)
 	require.Equal(t, hdp.BucketCounts, bucketCounts)
-	hotIdx := (readIdx + 1) % 2
-	hcHistPt.hotColdPoint[readIdx].mergeIntoAndReset(&hcHistPt.hotColdPoint[hotIdx], noMinMax, false)
 
 	cpCounts := make([]uint64, len(hdp.BucketCounts))
 	copy(cpCounts, hdp.BucketCounts)
@@ -481,8 +476,7 @@ func TestCumulativeHistogramImmutableCounts(t *testing.T) {
 	hPt, ok = h.values.Load(alice.Equivalent())
 	require.True(t, ok)
 	hcHistPt = hPt.(*hotColdHistogramPoint[int64])
-	readIdx = hcHistPt.hcwg.swapHotAndWait()
-	hcHistPt.hotColdPoint[readIdx].loadCountsInto(&bucketCounts)
+	bucketCounts = snapshotInternalCounts(hcHistPt, noMinMax)
 	assert.Equal(
 		t,
 		cpCounts,
@@ -576,7 +570,7 @@ func TestHistogramMinMaxUnset(t *testing.T) {
 	hPt := &histogramPoint[int64]{
 		attrs: alice,
 		histogramPointCounters: histogramPointCounters[int64]{
-			counts: make([]atomic.Uint64, 3),
+			counts: make([]resettableUint64Counter, 3),
 		},
 		res: dropExemplars[int64](alice),
 	}

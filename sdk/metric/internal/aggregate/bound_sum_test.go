@@ -41,7 +41,13 @@ func assertDeltaEntrySmaller[N int64 | float64](t *testing.T) {
 	require.NotNil(t, deltaEntry)
 	require.NotNil(t, cumEntry)
 
-	assert.Less(t, unsafe.Sizeof(*deltaEntry), unsafe.Sizeof(*cumEntry))
+	if syncCounterDiffActive && !syncCounterCumulativeActive {
+		// Under counterdiff alone, deltaEntry holds sync.Counter+prev (+16 B) while
+		// cumEntry holds atomicCounter+sync.Once (+16 B), making them equal (112 B).
+		assert.LessOrEqual(t, unsafe.Sizeof(*deltaEntry), unsafe.Sizeof(*cumEntry))
+	} else {
+		assert.Less(t, unsafe.Sizeof(*deltaEntry), unsafe.Sizeof(*cumEntry))
+	}
 	assert.Less(
 		t,
 		unsafe.Sizeof(*deltaEntry)-unsafe.Sizeof(deltaEntry.val),

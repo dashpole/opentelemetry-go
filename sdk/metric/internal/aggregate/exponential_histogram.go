@@ -37,7 +37,7 @@ type expoHistogramDataPoint[N int64 | float64] struct {
 	dropExemplars bool
 
 	minMax atomicMinMax[N]
-	sum    atomicCounter[N]
+	sum    reallocOnlyCounter[N]
 
 	maxSize  int
 	noMinMax bool
@@ -50,7 +50,7 @@ type expoHistogramDataPoint[N int64 | float64] struct {
 
 	posBuckets expoBuckets
 	negBuckets expoBuckets
-	zeroCount  atomic.Uint64
+	zeroCount  reallocOnlyUint64Counter
 	startTime  time.Time
 }
 
@@ -85,7 +85,7 @@ func (p *expoHistogramDataPoint[N]) reset(startTime time.Time, maxScale int32) {
 	p.scale.Store(maxScale)
 	p.posBuckets.clear()
 	p.negBuckets.clear()
-	p.zeroCount.Store(0)
+	p.zeroCount.reset()
 	p.sum.reset()
 	p.minMax.reset()
 	p.startTime = startTime
@@ -292,7 +292,7 @@ const minBucketCapacity = 1
 type expoBuckets struct {
 	// bounds packs startBin (upper 32 bits) and length (lower 32 bits).
 	bounds atomic.Uint64
-	counts []atomic.Uint64
+	counts []reallocOnlyUint64Counter
 }
 
 func packBounds(startBin, length int32) uint64 {
@@ -320,7 +320,7 @@ func (b *expoBuckets) index(bin int32) int {
 }
 
 // bin returns a pointer to the bucket count for the given logical bin.
-func (b *expoBuckets) bin(bin int32) *atomic.Uint64 {
+func (b *expoBuckets) bin(bin int32) *reallocOnlyUint64Counter {
 	return &b.counts[b.index(bin)]
 }
 
@@ -340,7 +340,7 @@ func nextPowerOf2(n int32) int {
 func (b *expoBuckets) clear() {
 	startBin, length := b.loadBounds()
 	for i := range length {
-		b.bin(startBin + i).Store(0)
+		b.bin(startBin + i).reset()
 	}
 	b.storeBounds(0, 0)
 }
@@ -403,10 +403,10 @@ func (b *expoBuckets) recordCount(bin int32, count uint64) {
 	startBin, length := b.loadBounds()
 	if length == 0 {
 		if len(b.counts) == 0 {
-			b.counts = make([]atomic.Uint64, minBucketCapacity)
+			b.counts = make([]reallocOnlyUint64Counter, minBucketCapacity)
 		}
 		b.storeBounds(bin, 1)
-		b.bin(bin).Store(count)
+		b.bin(bin).Add(count)
 		return
 	}
 
@@ -422,12 +422,12 @@ func (b *expoBuckets) recordCount(bin int32, count uint64) {
 
 	if int(newLength) > len(b.counts) {
 		newCap := nextPowerOf2(newLength)
-		newCounts := make([]atomic.Uint64, newCap)
+		newCounts := make([]reallocOnlyUint64Counter, newCap)
 		mask := newCap - 1
 		for i := range length {
 			oldBin := startBin + i
 			if val := b.bin(oldBin).Load(); val > 0 {
-				newCounts[int(oldBin)&mask].Store(val)
+				newCounts[int(oldBin)&mask].Add(val)
 			}
 		}
 		b.counts = newCounts
@@ -581,14 +581,14 @@ func (b *expoBuckets) downscale(delta int32) {
 		if val := slot.Load(); val > 0 {
 			newBin := (startBin + i) >> delta
 			scratch[newBin-newStartBin] += val
-			slot.Store(0)
+			slot.reset()
 		}
 	}
 
 	b.storeBounds(newStartBin, newLength)
 	for i := range newLength {
 		if val := scratch[i]; val > 0 {
-			b.bin(newStartBin + i).Store(val)
+			b.bin(newStartBin + i).Add(val)
 		}
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"math"
 	"math/rand"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -347,9 +346,11 @@ func newBucket(startBin int32, counts []uint64) *expoBuckets {
 	}
 	capSize := nextPowerOf2(int32(len(counts)))
 	b.storeBounds(startBin, int32(len(counts)))
-	b.counts = make([]atomic.Uint64, capSize)
+	b.counts = make([]reallocOnlyUint64Counter, capSize)
 	for i, v := range counts {
-		b.bin(startBin + int32(i)).Store(v)
+		if v > 0 {
+			b.bin(startBin + int32(i)).Add(v)
+		}
 	}
 	return b
 }
@@ -716,7 +717,12 @@ func TestSubNormal(t *testing.T) {
 
 	want.startTime = ehdp.startTime
 
-	assert.Equal(t, want, ehdp)
+	var wantDP, gotDP metricdata.ExponentialHistogramDataPoint[float64]
+	want.uploadTo(&wantDP, want.startTime, want.startTime)
+	ehdp.uploadTo(&gotDP, ehdp.startTime, ehdp.startTime)
+	assert.Equal(t, wantDP, gotDP)
+	assert.Equal(t, want.wg.startedCountAndHotIdx.Load(), ehdp.wg.startedCountAndHotIdx.Load())
+	assert.Equal(t, want.wg.endedCounts[0].Load(), ehdp.wg.endedCounts[0].Load())
 }
 
 func TestExponentialHistogramAggregation(t *testing.T) {

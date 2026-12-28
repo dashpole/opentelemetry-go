@@ -7,7 +7,6 @@ import (
 	"context"
 	"slices"
 	"sort"
-	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -27,7 +26,7 @@ func (hp *histogramPoint[N]) reset() {
 	hp.total.reset()
 	hp.minMax.set.Store(false)
 	for i := range hp.counts {
-		hp.counts[i].Store(0)
+		hp.counts[i].reset()
 	}
 }
 
@@ -36,6 +35,7 @@ func (hp *histogramPoint[N]) reset() {
 type hotColdHistogramPoint[N int64 | float64] struct {
 	hcwg         hotColdWaitGroup
 	hotColdPoint [2]histogramPointCounters[N]
+	cumulativeHistogramAccum[N]
 
 	attrs         attribute.Set
 	res           FilteredExemplarReservoir[N]
@@ -46,8 +46,8 @@ type hotColdHistogramPoint[N int64 | float64] struct {
 // histogramPointCounters contains only the atomic counter data, and is used by
 // both histogramPoint and hotColdHistogramPoint.
 type histogramPointCounters[N int64 | float64] struct {
-	counts []atomic.Uint64
-	total  atomicCounter[N]
+	counts []resettableUint64Counter
+	total  resettableCounter[N]
 	minMax atomicMinMax[N]
 }
 
@@ -72,8 +72,10 @@ func (b *histogramPointCounters[N]) mergeIntoAndReset( // nolint:revive // Inten
 	noMinMax, noSum bool,
 ) {
 	for i := range b.counts {
-		into.counts[i].Add(b.counts[i].Load())
-		b.counts[i].Store(0)
+		if v := b.counts[i].Load(); v != 0 {
+			into.counts[i].Add(v)
+			b.counts[i].reset()
+		}
 	}
 
 	if !noMinMax {
@@ -86,7 +88,9 @@ func (b *histogramPointCounters[N]) mergeIntoAndReset( // nolint:revive // Inten
 		}
 	}
 	if !noSum {
-		into.total.add(b.total.load())
+		if v := b.total.load(); v != 0 {
+			into.total.add(v)
+		}
 		b.total.reset()
 	}
 }
@@ -160,7 +164,7 @@ func newDeltaHistogram[N int64 | float64](
 			// Then,
 			//
 			//   counts = (-∞, 0], (0, 5.0], (5.0, 10.0], (10.0, +∞)
-			histogramPointCounters: histogramPointCounters[N]{counts: make([]atomic.Uint64, len(b)+1)},
+			histogramPointCounters: histogramPointCounters[N]{counts: make([]resettableUint64Counter, len(b)+1)},
 		}
 	}
 	resetFunc := func(v *histogramPoint[N]) {
@@ -307,13 +311,14 @@ func (s *cumulativeHistogram[N]) measure(
 			//   count = (-∞, 0], (0, 5.0], (5.0, 10.0], (10.0, +∞)
 			hotColdPoint: [2]histogramPointCounters[N]{
 				{
-					counts: make([]atomic.Uint64, len(s.bounds)+1),
+					counts: make([]resettableUint64Counter, len(s.bounds)+1),
 				},
 				{
-					counts: make([]atomic.Uint64, len(s.bounds)+1),
+					counts: make([]resettableUint64Counter, len(s.bounds)+1),
 				},
 			},
 		}
+		hPt.initCumAccum(len(s.bounds) + 1)
 		return hPt
 	})
 
@@ -383,31 +388,11 @@ func (s *cumulativeHistogram[N]) collect(
 		}
 		dp := &hDPts[i]
 
-		count := val.hotColdPoint[readIdx].loadCountsInto(&dp.BucketCounts)
 		dp.Attributes = val.attrs
 		dp.StartTime = startTime
 		dp.Time = t
-		dp.Count = count
 		dp.Bounds = bounds
-		if !s.noSum {
-			dp.Sum = val.hotColdPoint[readIdx].total.load()
-		} else {
-			// Slot may be reused; clear stale Sum from previous series.
-			var zero N
-			dp.Sum = zero
-		}
-		if !s.noMinMax && val.hotColdPoint[readIdx].minMax.set.Load() {
-			dp.Min = metricdata.NewExtrema(val.hotColdPoint[readIdx].minMax.minimum.Load())
-			dp.Max = metricdata.NewExtrema(val.hotColdPoint[readIdx].minMax.maximum.Load())
-		} else {
-			// Slot may be reused; clear stale Min/Max from previous series.
-			dp.Min = metricdata.Extrema[N]{}
-			dp.Max = metricdata.Extrema[N]{}
-		}
-		// Once we've read the point, merge it back into the hot histogram
-		// point since it is cumulative.
-		hotIdx := hotIdx((readIdx + 1) % 2)
-		val.hotColdPoint[readIdx].mergeIntoAndReset(&val.hotColdPoint[hotIdx], s.noMinMax, s.noSum)
+		collectCumulativePoint(val, readIdx, dp, s.noMinMax, s.noSum)
 
 		collectExemplars(&dp.Exemplars, val.res.Collect)
 

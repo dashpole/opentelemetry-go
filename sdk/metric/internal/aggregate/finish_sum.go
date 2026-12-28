@@ -15,7 +15,7 @@ import (
 
 type finishSumValue[N int64 | float64] struct {
 	lifecycle     finish.Lifecycle
-	value         atomicCounter[N]
+	value         reallocOnlyCounter[N]
 	attrs         attribute.Set
 	start         time.Time
 	dropExemplars bool

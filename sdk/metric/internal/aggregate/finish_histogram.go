@@ -15,9 +15,27 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
+type finishHistogramPointCounters[N int64 | float64] struct {
+	counts []reallocOnlyUint64Counter
+	total  reallocOnlyCounter[N]
+	minMax atomicMinMax[N]
+}
+
+func (b *finishHistogramPointCounters[N]) loadCountsInto(into *[]uint64) uint64 {
+	counts := reset(*into, len(b.counts), len(b.counts))
+	count := uint64(0)
+	for i := range b.counts {
+		c := b.counts[i].Load()
+		counts[i] = c
+		count += c
+	}
+	*into = counts
+	return count
+}
+
 type finishHistogramPoint[N int64 | float64] struct {
 	lifecycle finish.Lifecycle
-	histogramPointCounters[N]
+	finishHistogramPointCounters[N]
 	attrs         attribute.Set
 	start         time.Time
 	dropExemplars bool
@@ -32,11 +50,11 @@ func newFinishHistogramPoint[N int64 | float64](
 	r := reservoir(attrs)
 	_, drop := r.(*dropRes[N])
 	return &finishHistogramPoint[N]{
-		histogramPointCounters: histogramPointCounters[N]{counts: make([]atomic.Uint64, buckets)},
-		attrs:                  attrs,
-		start:                  now(),
-		dropExemplars:          drop,
-		reservoir:              r,
+		finishHistogramPointCounters: finishHistogramPointCounters[N]{counts: make([]reallocOnlyUint64Counter, buckets)},
+		attrs:                        attrs,
+		start:                        now(),
+		dropExemplars:                drop,
+		reservoir:                    r,
 	}
 }
 
